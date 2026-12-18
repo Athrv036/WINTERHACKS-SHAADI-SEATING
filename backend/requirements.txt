@@ -1,0 +1,6 @@
+strands-agents[gemini]
+boto3
+fastapi
+uvicorn
+pydantic>=2
+httpx

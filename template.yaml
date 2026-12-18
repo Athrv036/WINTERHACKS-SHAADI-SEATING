@@ -1,0 +1,152 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Transform: AWS::Serverless-2016-10-31
+Description: ShaadiSeat winter wedding API and synchronous seating workflow
+Globals:
+  Function:
+    Runtime: python3.12
+    CodeUri: backend/
+    MemorySize: 512
+    Timeout: 20
+
+Resources:
+  HttpApi:
+    Type: AWS::Serverless::HttpApi
+    Properties:
+      CorsConfiguration:
+        AllowOrigins: ['*']
+        AllowMethods: [GET, POST, OPTIONS]
+        AllowHeaders: [content-type]
+
+  ShaadiSeatingTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: ShaadiSeatingTable
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - {AttributeName: PK, AttributeType: S}
+        - {AttributeName: SK, AttributeType: S}
+      KeySchema:
+        - {AttributeName: PK, KeyType: HASH}
+        - {AttributeName: SK, KeyType: RANGE}
+
+  ParseFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: lambdas.parse_constraints.handler
+      Policies:
+        - Statement:
+            - Effect: Allow
+              Action: dynamodb:GetItem
+              Resource: !GetAtt ShaadiSeatingTable.Arn
+
+  SolveFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: lambdas.solve_seating.handler
+
+  PersistFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: lambdas.persist_diff.handler
+      Policies:
+        - Statement:
+            - Effect: Allow
+              Action: [dynamodb:GetItem, dynamodb:PutItem]
+              Resource: !GetAtt ShaadiSeatingTable.Arn
+
+  WorkflowLogs:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub /aws/vendedlogs/states/${AWS::StackName}-seating
+      RetentionInDays: 14
+
+  Workflow:
+    Type: AWS::Serverless::StateMachine
+    Properties:
+      Type: EXPRESS
+      DefinitionUri: statemachine/seating_workflow.asl.json
+      DefinitionSubstitutions:
+        ParseArn: !GetAtt ParseFunction.Arn
+        SolveArn: !GetAtt SolveFunction.Arn
+        PersistArn: !GetAtt PersistFunction.Arn
+      Logging:
+        Level: ALL
+        IncludeExecutionData: false
+        Destinations:
+          - CloudWatchLogsLogGroup:
+              LogGroupArn: !GetAtt WorkflowLogs.Arn
+      Policies:
+        - Statement:
+            - Effect: Allow
+              Action: lambda:InvokeFunction
+              Resource:
+                - !GetAtt ParseFunction.Arn
+                - !GetAtt SolveFunction.Arn
+                - !GetAtt PersistFunction.Arn
+            # CloudWatch Logs delivery APIs require a wildcard resource.
+            - Effect: Allow
+              Action:
+                - logs:CreateLogDelivery
+                - logs:GetLogDelivery
+                - logs:UpdateLogDelivery
+                - logs:DeleteLogDelivery
+                - logs:ListLogDeliveries
+                - logs:PutResourcePolicy
+                - logs:DescribeResourcePolicies
+                - logs:DescribeLogGroups
+              Resource: '*'
+
+  ApiFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: lambdas.api_handler.handler
+      Timeout: 29
+      Environment:
+        Variables:
+          STATE_MACHINE_ARN: !Ref Workflow
+          LLM_PROVIDER: fallback
+      Policies:
+        - Statement:
+            - Effect: Allow
+              Action: states:StartSyncExecution
+              Resource: !Ref Workflow
+            - Effect: Allow
+              Action: [dynamodb:GetItem, dynamodb:PutItem]
+              Resource: !GetAtt ShaadiSeatingTable.Arn
+      Events:
+        health:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref HttpApi
+            Path: /api/health
+            Method: GET
+        init:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref HttpApi
+            Path: /api/event/init
+            Method: POST
+        parse:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref HttpApi
+            Path: /api/constraints/parse
+            Method: POST
+        solve:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref HttpApi
+            Path: /api/seating/solve
+            Method: POST
+        rebalance:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref HttpApi
+            Path: /api/seating/rebalance
+            Method: POST
+
+Outputs:
+  ApiEndpoint:
+    Value: !Sub https://${HttpApi}.execute-api.${AWS::Region}.${AWS::URLSuffix}
+  StateMachineArn:
+    Value: !Ref Workflow

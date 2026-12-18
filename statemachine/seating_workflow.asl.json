@@ -1,0 +1,22 @@
+{
+  "StartAt": "ParseAndValidateConstraints",
+  "TimeoutSeconds": 25,
+  "States": {
+    "ParseAndValidateConstraints": {
+      "Type": "Task",
+      "Resource": "${ParseArn}",
+      "Parameters": {"request.$": "$", "execution_arn.$": "$$.Execution.Id"},
+      "Next": "SolveOrRebalanceSeating"
+    },
+    "SolveOrRebalanceSeating": {
+      "Type": "Task",
+      "Resource": "${SolveArn}",
+      "Next": "PersistSnapshotAndComputeDiff"
+    },
+    "PersistSnapshotAndComputeDiff": {
+      "Type": "Task",
+      "Resource": "${PersistArn}",
+      "End": true
+    }
+  }
+}
